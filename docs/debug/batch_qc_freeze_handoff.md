@@ -107,7 +107,7 @@ GUI: **Litke bin folder** baselines OK; **single Litke variant** reported slow b
 | `gui/workers/qc_worker.py` | TaskManager, LoaderWorker, QCChannelTask |
 | `gui/main_window.py` | Auto batch after load |
 | `gui/panels/load_panel.py` | `batch_max_workers` (default **1**) |
-| `lh_deps/axolotl_utils_ram.py` | READ-ONLY Numba kernels |
+| `lh_deps/snippet_utils.py` | READ-ONLY Numba kernels |
 
 ---
 

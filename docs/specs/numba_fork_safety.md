@@ -46,7 +46,7 @@ The immediate goal of this spec is to **document root cause, reproduction constr
 
 ### 1. Architecture: where Numba runs
 
-Numba-accelerated code lives in **`lh_deps/axolotl_utils_ram.py`** (READ-ONLY vendored). All hot paths use `@njit(parallel=True, cache=True)`:
+Numba-accelerated code lives in **`lh_deps/snippet_utils.py`** (READ-ONLY vendored). All hot paths use `@njit(parallel=True, cache=True)`:
 
 | Function | Called from | Thread context |
 |---|---|---|
@@ -250,7 +250,7 @@ conda run -n lighthouse_qc env PYTHONPATH=. pytest tests/test_batch_qc_worker.py
 
 | File | Role |
 |---|---|
-| `lh_deps/axolotl_utils_ram.py` | Numba `parallel=True` kernels |
+| `lh_deps/snippet_utils.py` | Numba `parallel=True` kernels |
 | `gui/workers/qc_worker.py` | `QCChannelTask`, `TaskManager`, `LoaderWorker`, pool size |
 | `core/lh_qc_pipeline.py` | Calls `extract_snippets_fast_ram` during QC steps |
 | `gui/panels/load_panel.py` | UI `batch_max_workers` default |

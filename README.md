@@ -1,117 +1,118 @@
-# Lighthouse QC — Standalone GUI
+# Lighthouse
 
-A standalone PyQt5/qtpy application that loads a raw `.dat`/`.bin` recording or Litke folder, lets the user browse the electrode array spatially, picks a channel, and runs the full 4-step Lighthouse QC pipeline (valley detection → snippet extraction → PCA/KMeans → BL/TR labeling). 
+Lighthouse finds high-confidence spike trains on a multi-electrode array, one
+channel at a time, with no spike sorter involved. Its output is a partial ground
+truth: the channels where one cell's spikes clearly stand out from the noise.
+Use it to ask "of the spikes Lighthouse is sure of, how many did sorter X find?"
 
-For **Kilosort-format single files**, the app automatically subtracts baselines (using derivative-robust baseline estimation) before running the QC pipeline. For **Litke-format folders**, data is loaded as-is without baseline subtraction (since preprocessing is typically done upstream).
+It runs two ways: a PyQt GUI to browse the array and inspect one channel, and a
+headless command (`headless.py`) that runs every channel and writes a Phy folder.
 
-The output is a pure visualization: how many threshold crossings look like clean LH spikes vs. soup vs. uncertain, compared to what the sorter already called. No KS dependency. Standalone executable entry point.
+## How a channel is judged
+
+1. **Valley test.** Every local minimum on the channel is histogrammed by
+   amplitude (10 ADC bins). The tallest peak is noise; the tallest peak to its
+   left is the spike population. The valley is the emptiest bin between them.
+   The channel passes if the spike side holds enough events and several times
+   the valley bin's count (`min_valid_count`, `ratio_*`).
+2. **Early rejects.** Too many events in the valley bin (`max_valley_count`) or
+   too many spike pairs 0.5-1.5 ms apart (`isi_10_30_max`).
+3. **One cell, not two.** PCA + 2-cluster k-means on the spike side across the
+   loudest channels; a two-cell verdict rejects the channel.
+4. **Edge cleanup (BL/TR).** The weakest spikes are checked against the cell's
+   waveform and doubtful ones dropped; the strongest events just under the
+   valley are checked and kept if they match. If this step cannot run, the
+   channel is rejected (`bltr_failed`).
+5. **Double detections.** Minima closer than `double_detect_ms` (0.5 ms) are one
+   spike; the deepest is kept.
+6. **Enough spikes.** At least `min_final_spikes` remain.
+
+The count limits (`min_valid_count`, `ratio_step`, `max_valley_count`,
+`isi_10_30_max`, `min_final_spikes`) are rates: each is "per
+`count_ref_minutes` (5) minutes" and is rescaled to the length analysed, so a
+30-min run applies the same rates as a 5-min run. `--param count_ref_minutes=null`
+restores raw counts.
+
+Each channel is judged alone. One cell seen on several electrodes (around its
+soma or along its axon) appears as several units; deduplicate before counting
+cells.
 
 ## Setup
-
-### Prerequisites
-
-- Python 3.8 or higher
-- Conda or Miniconda installed
-
-### Environment Setup
-
-1. Create a new conda environment:
 
 ```bash
 conda create -n lighthouse_qc python=3.9
 conda activate lighthouse_qc
-```
-
-2. Install dependencies:
-
-```bash
 pip install -r requirements.txt
 ```
 
-Or using conda:
+Litke `.bin` folders also need `bin2py` (built from the lab's
+artificial-retina-software-pipeline `utilities/`). Flat int16 `.bin`/`.dat`
+files do not.
+
+## Headless run (all channels, Phy output)
 
 ```bash
-conda install numpy scipy scikit-learn pyqtgraph qtpy pyqt h5py
+python headless.py --bin /path/to/raw/20260603A/data005 --n-channels 519 \
+    --duration-min 5 --gui-defaults \
+    --out out/data005.npz --export-phy out/data005_phy --array litke519_30um
 ```
 
-### Running the Application
+- `--bin`: a Litke folder or a flat time-major int16 file.
+- `--array`: the electrode layout, required with `--export-phy`. Use
+  `litke512_60um`, `litke519_30um`, `litke519_120um` (`core/probes/`), or a
+  `channel_positions.npy`. There is no default: the file header's array ID is
+  printed but not trusted, and a wrong layout fails silently downstream.
+- `--start-min` / `--duration-min`: the window. Output times count from the
+  start of the recording, not of the window.
+- `--highpass 300`: zero-phase 3rd-order Butterworth high-pass instead of the
+  baseline step. Default is unfiltered with per-segment baselines removed.
+- `--gui-defaults`: the parameter values the GUI uses (recommended).
+- `--param KEY=VALUE`: override any parameter in `DEFAULT_PARAMS`.
 
-Set `PYTHONPATH` to the project root (there is no editable install):
+The whole window is read into RAM: about 1.25 GB per minute at 519 channels.
+A 5-min, 519-channel window takes about 2-3 min on one core.
+
+### Outputs
+
+- `<name>.npz`: spike times per channel (`ch0000`, ...) plus `meta` and
+  `summary` JSON strings.
+- `<name>_summary.json`: per channel, accepted or the reject reason.
+- `<name>_phy/` (with `--export-phy`): a Phy / Kilosort folder, one unit per
+  accepted channel: `spike_times`, `spike_clusters`, `spike_templates`,
+  `amplitudes`, `templates` (mean waveform, 61 samples, trough at sample 20),
+  `channel_map`, `channel_positions`, `similar_templates`, `templates_ind`,
+  `params.py`, `cluster_group.tsv`, `cluster_info.tsv`, and
+  `lh_unit_detect_channels.npy` (each unit's channel). `params.py` points at
+  the raw recording with `hp_filtered = False`.
+
+## GUI
 
 ```bash
-export PYTHONPATH=.
-python run.py
+PYTHONPATH=. python run.py
 ```
 
-For power users, you can specify default paths:
+Load a recording, pick channels, run QC, and export Phy (the export asks for
+the array layout). Keep QC workers at 1: higher values can trigger Numba/TBB
+fork problems (see `docs/debug/batch_qc_freeze_handoff.md`).
+
+## Tests
 
 ```bash
-python run.py --dat /path/to/data.dat --n_channels 512
+PYTHONPATH=. QT_QPA_PLATFORM=offscreen python -m pytest -q tests
 ```
 
-### Known limitations (batch QC / threading)
-
-See [`docs/debug/batch_qc_freeze_handoff.md`](docs/debug/batch_qc_freeze_handoff.md) for full context.
-
-- **Use QC workers = 1** (default in the load panel) for stable batch QC on large Litke recordings. Values **> 1** can produce Numba/TBB fork warnings and the process may be killed.
-- Mitigations in code: `core/native_threading.py` (`NUMBA_THREADING_LAYER=workqueue`, `NUMBA_NUM_THREADS=1`), `core/numba_kernels.py` (lock around Numba), `TaskManager` honors the worker spinbox and recording `fs`.
-- A single TBB fork warning may still appear on stderr even with 1 worker; batch may still complete.
-
-## Documentation
-
-Detailed documentation on development and usage is available in the `docs/` folder:
-
-- [Getting Started](docs/GETTING_STARTED.md)
-- [File Tree](docs/FILE_TREE.md)
-- [Development Process (TDD/SPEC-DD)](docs/DEVELOPMENT_PROCESS.md)
-- [Environment Management](docs/ENVIRONMENT.md)
-- [Batch QC / Numba handoff](docs/debug/batch_qc_freeze_handoff.md) (threading issues, lab findings)
-
-## Repository Structure
+## Layout
 
 ```
-lighthouse_qc/
-│
-├── README.md
-├── requirements.txt              # Python dependencies
-├── run.py                        # Entry point
-│
-├── core/                         # Pure-Python science code
-│   ├── __init__.py
-│   ├── loader.py                 # Raw data loading
-│   ├── native_threading.py       # OMP/BLAS/Numba env (before Numba import)
-│   ├── numba_kernels.py          # Thread-safe wrappers for lh_deps Numba
-│   ├── lh_qc_pipeline.py         # QC pipeline implementation
-│   └── result_types.py           # Data structures
-│
-├── gui/                          # Qt-based GUI
-│   ├── __init__.py
-│   ├── app.py                    # QApplication setup
-│   ├── main_window.py            # Main window
-│   ├── panels/
-│   │   ├── __init__.py
-│   │   ├── load_panel.py         # Load panel
-│   │   ├── array_map_panel.py    # Array map
-│   │   └── qc_view_panel.py      # QC visualization
-│   └── workers/
-│       ├── __init__.py
-│       └── qc_worker.py          # Background worker
-│
-└── lh_deps/                      # Vendored LH utilities
-    ├── __init__.py
-    ├── lighthouse_utils.py
-    ├── axolotl_utils_ram.py
-    ├── collision_utils.py
-    └── joint_utils.py
+headless.py            all-channel run without the GUI
+run.py                 GUI entry point
+core/lh_qc_pipeline.py the per-channel QC pipeline and DEFAULT_PARAMS
+core/ks_export.py      Phy / Kilosort folder writer
+core/geometry.py       Litke electrode layouts (core/probes/*.npy)
+core/loader.py         Litke and flat-binary loading
+core/spike_match.py    Lighthouse-vs-sorter spike matching (GUI)
+gui/                   Qt GUI
+lh_deps/               valley detection, snippet extraction, EI helpers
+docs/                  specs, plans, debugging notes
+tests/                 pytest suite
 ```
-
-## Dependencies
-
-The application requires the following files to be copied from the axolotl codebase into `lh_deps/`:
-
-- `lighthouse_utils.py`
-- `axolotl_utils_ram.py`
-- `collision_utils.py`
-- `joint_utils.py`
-
-These are proprietary utilities and must be obtained separately.

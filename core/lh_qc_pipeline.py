@@ -41,18 +41,11 @@ def _locked_function(fn):
     return wrapper
 
 
-try:
-    from lh_deps.axolotl_utils_ram import (
-        compute_baselines_int16_deriv_robust as _compute_baselines_int16_deriv_robust,
-        subtract_segment_baselines_int16 as _subtract_segment_baselines_int16,
-        extract_snippets_fast_ram as _extract_snippets_fast_ram,
-    )
-except ImportError:
-    from axolotl_utils_ram import (  # type: ignore[no-redef]
-        compute_baselines_int16_deriv_robust as _compute_baselines_int16_deriv_robust,
-        subtract_segment_baselines_int16 as _subtract_segment_baselines_int16,
-        extract_snippets_fast_ram as _extract_snippets_fast_ram,
-    )
+from lh_deps.snippet_utils import (
+    compute_baselines_int16_deriv_robust as _compute_baselines_int16_deriv_robust,
+    subtract_segment_baselines_int16 as _subtract_segment_baselines_int16,
+    extract_snippets_fast_ram as _extract_snippets_fast_ram,
+)
 
 compute_baselines_int16_deriv_robust = _locked_function(
     _compute_baselines_int16_deriv_robust
@@ -943,6 +936,16 @@ DEFAULT_PARAMS = dict(
     # Final acceptance
     min_final_spikes=200,
 
+    # Count limits are per this many minutes of recording and are rescaled to
+    # the length actually analysed (see scale_count_params), so a 30-min run
+    # applies the same rates as a 5-min run. None restores the raw counts.
+    count_ref_minutes=5.0,
+
+    # One trough with a ripple yields two local minima a few samples apart.
+    # Minima closer than this on the same channel are one spike; the deepest
+    # is kept. 0 disables.
+    double_detect_ms=0.5,
+
     # Mean EI for templates — keep small; chunked accumulation (see compute_mean_ei).
     # NEVER reuse n_left_spikes_for_pca here (5000 × C × L floats OOMs full-file runs).
     n_spikes_for_mean_ei=300,
@@ -1663,6 +1666,59 @@ def compute_biophysics(
     }
 
 
+# Parameters that are event COUNTS over the analysed window. They grow with
+# recording length, so they are rescaled to rates (see count_ref_minutes).
+COUNT_PARAMS = (
+    "min_valid_count",
+    "ratio_step",
+    "max_valley_count",
+    "isi_10_30_max",
+    "min_final_spikes",
+)
+
+
+def scale_count_params(params: dict, n_samples: int, fs: float) -> dict:
+    """Return a copy of ``params`` with COUNT_PARAMS rescaled to the window length.
+
+    Each count is read as "per ``count_ref_minutes`` of recording". At exactly
+    the reference length every value is unchanged. ``count_ref_minutes=None``
+    (or 0) disables scaling. The factor actually applied is stored under
+    ``"count_scale"``.
+    """
+    out = dict(params)
+    ref_min = out.get("count_ref_minutes")
+    if not ref_min:
+        out["count_scale"] = 1.0
+        return out
+    factor = float(n_samples) / (float(fs) * 60.0 * float(ref_min))
+    for key in COUNT_PARAMS:
+        if key in out and out[key] is not None:
+            out[key] = max(1, int(round(float(out[key]) * factor)))
+    out["count_scale"] = factor
+    return out
+
+
+def collapse_double_detections(
+    times: np.ndarray, trace: np.ndarray, max_gap: int
+) -> np.ndarray:
+    """Merge events closer than ``max_gap`` samples, keeping the deepest.
+
+    Consecutive events whose gap is <= ``max_gap`` form one group (chains are
+    one group); the event with the most negative ``trace`` value survives.
+    Returns sorted unique times.
+    """
+    t = np.unique(np.asarray(times, dtype=np.int64))
+    if t.size < 2 or int(max_gap) < 1:
+        return t
+    gid = np.cumsum(np.r_[True, np.diff(t) > int(max_gap)]) - 1
+    if gid[-1] == t.size - 1:
+        return t
+    vals = np.asarray(trace[t], dtype=np.float64)
+    order = np.lexsort((vals, gid))          # by group, deepest first
+    first = np.r_[True, np.diff(gid[order]) != 0]
+    return np.sort(t[order][first])
+
+
 def run_qc_pipeline(
     raw_data: np.ndarray,
     ch: int,
@@ -1675,6 +1731,7 @@ def run_qc_pipeline(
     """
     if params is None:
         params = dict(DEFAULT_PARAMS)
+    params = scale_count_params(params, raw_data.shape[0], fs)
 
     # Step 1: Valley detection (all spikes)
     valley = run_valley_detection(raw_data, ch, params)
@@ -1730,11 +1787,33 @@ def run_qc_pipeline(
     # Step 3: BL/TR support (amplitude-ranked probes + keep/drop times)
     bltr = run_bltr_support(raw_data, valley, ch, params)
 
+    # Without BL/TR labels, build_final_times_from_bltr would fall back to
+    # left + every right-of-valley candidate, i.e. unchecked noise-side events.
+    # A ground-truth channel must not include those, so reject instead.
+    if not bltr.ok:
+        return slim_qc_result(
+            _empty_qc_result(
+                ch,
+                n_sorter_spikes,
+                valley,
+                params,
+                reason="bltr_failed",
+                km_info=km_info,
+                pca_km=pca_km,
+            )
+        )
+
     # Step 3b: notebook final-spike filtering
     final_times = build_final_times_from_bltr(
         valley.left_times,
         getattr(valley, "rightk_times", np.array([], dtype=np.int64)),
         bltr,
+    )
+
+    # Step 3c: one trough can leave two local minima a few samples apart.
+    dd_ms = float(params.get("double_detect_ms", 0.0) or 0.0)
+    final_times = collapse_double_detections(
+        final_times, raw_data[:, ch], int(round(dd_ms * fs / 1000.0))
     )
     min_spikes = int(params.get("min_final_spikes", 200))
     if final_times.size < min_spikes:

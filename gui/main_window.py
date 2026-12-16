@@ -174,6 +174,7 @@ import numpy as np
 import os
 from qtpy.QtWidgets import (
     QMainWindow, QSplitter, QProgressBar, QPushButton, QFileDialog, QMessageBox,
+    QInputDialog,
 )
 from qtpy.QtCore import Qt, QThread
 from .qc_worker import TaskManager, LoaderWorker, SorterLoaderWorker
@@ -886,6 +887,31 @@ class MainWindow(QMainWindow):
         )
         dlg.exec_()
 
+    def _ask_channel_positions(self, n_channels: int):
+        """Ask which electrode layout to write; None if cancelled or invalid."""
+        from core.geometry import load_positions, presets_for
+
+        other = "Other (choose channel_positions.npy)..."
+        items = presets_for(n_channels) + [other]
+        choice, ok = QInputDialog.getItem(
+            self, "Electrode layout",
+            f"Array layout for this {n_channels}-channel recording:",
+            items, 0, False,
+        )
+        if not ok:
+            return None
+        spec = choice
+        if choice == other:
+            spec, _ = QFileDialog.getOpenFileName(
+                self, "channel_positions.npy", "", "NumPy (*.npy)")
+            if not spec:
+                return None
+        try:
+            return load_positions(spec, n_channels)
+        except Exception as exc:
+            QMessageBox.critical(self, "Export failed", str(exc))
+            return None
+
     def _export_phy(self):
         """Write a Phy/Kilosort-compatible folder from current QC results."""
         if not self.qc_results:
@@ -912,6 +938,10 @@ class MainWindow(QMainWindow):
             )
             return
 
+        positions = self._ask_channel_positions(n_channels)
+        if positions is None:
+            return
+
         dat_path = self.lh_params.get("dat_path")
         fs = float(self.lh_params.get("fs", 20_000))
         dtype = str(self.lh_params.get("dtype", "int16"))
@@ -922,8 +952,10 @@ class MainWindow(QMainWindow):
                 self.qc_results,
                 n_channels=n_channels,
                 fs=fs,
+                channel_positions=positions,
                 dat_path=dat_path,
                 dtype=dtype,
+                sample_offset=int(self.lh_params.get("start_sample", 0) or 0),
             )
         except Exception as exc:
             QMessageBox.critical(self, "Export failed", str(exc))

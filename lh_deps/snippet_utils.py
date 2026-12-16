@@ -1,5 +1,5 @@
 """
-axolotl_utils_ram.py — High‑performance baseline and snippet extraction.
+snippet_utils.py — High‑performance baseline and snippet extraction.
 
 All heavy loops are Numba‑accelerated (parallel + cache).
 Subsampling in baseline computation provides a massive speedup with

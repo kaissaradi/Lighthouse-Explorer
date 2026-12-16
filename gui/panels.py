@@ -121,7 +121,7 @@ class LoadPanel(QWidget):
         self._min_valid_count = QSpinBox()
         self._min_valid_count.setRange(10, 100000)
         self._min_valid_count.setValue(300)
-        self._add_row(param_layout, "min_valid_count", self._min_valid_count)
+        self._add_row(param_layout, "min_valid_count / 5 min", self._min_valid_count)
 
         self._min_bl_bulk = QDoubleSpinBox()
         self._min_bl_bulk.setRange(0.0, 1.0)

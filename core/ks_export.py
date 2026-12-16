@@ -22,12 +22,6 @@ def _as_col(arr: np.ndarray, dtype) -> np.ndarray:
     return a.reshape(-1, 1)
 
 
-def _default_positions(n_channels: int) -> np.ndarray:
-    pos = np.zeros((n_channels, 2), dtype=np.float64)
-    pos[:, 1] = np.arange(n_channels, dtype=np.float64) * 50.0
-    return pos
-
-
 def _unit_template(
     result,
     n_channels: int,
@@ -116,6 +110,8 @@ def export_phy_folder(
     dtype: str = "int16",
     n_timepoints: Optional[int] = None,
     min_spikes: int = 1,
+    sample_offset: int = 0,
+    hp_filtered: bool = False,
 ) -> dict:
     """
     Write a Phy/Kilosort-compatible folder from QC results.
@@ -131,8 +127,9 @@ def export_phy_folder(
         Probe channel count (must match raw recording).
     fs : float
         Sample rate in Hz.
-    channel_positions : optional [n_channels, 2]
-        Electrode xy positions in microns.
+    channel_positions : [n_channels, 2]
+        Electrode xy positions in microns. Required: there is no safe default
+        (see core.geometry for the Litke array layouts).
     dat_path : optional str
         Path recorded in params.py for Phy.
     dtype : str
@@ -141,6 +138,13 @@ def export_phy_folder(
         Template length. Inferred from final_ei / window when omitted.
     min_spikes : int
         Skip units with fewer than this many final spikes.
+    sample_offset : int
+        Added to every spike time. QC results are relative to the loaded
+        window; pass the window's first sample so spike_times index the file
+        named in ``dat_path``.
+    hp_filtered : bool
+        Whether the file at ``dat_path`` is already high-pass filtered. Raw
+        Litke/flat recordings are not, so the default is False (Phy filters).
 
     Returns
     -------
@@ -148,6 +152,13 @@ def export_phy_folder(
     """
     if n_channels < 1:
         raise ValueError("n_channels must be >= 1")
+    if channel_positions is None:
+        raise ValueError(
+            "channel_positions is required; pass the array's electrode layout "
+            "(core.geometry.load_positions)."
+        )
+    if int(sample_offset) < 0:
+        raise ValueError("sample_offset must be >= 0")
 
     units = collect_exportable_units(qc_results, min_spikes=min_spikes)
     if not units:
@@ -185,7 +196,7 @@ def export_phy_folder(
         templates[unit_id] = _unit_template(r, n_channels, n_timepoints)
         unit_channels.append(int(r.channel))
 
-    spike_times = np.concatenate(all_times).astype(np.uint64)
+    spike_times = (np.concatenate(all_times) + int(sample_offset)).astype(np.uint64)
     spike_clusters = np.concatenate(all_clusters).astype(np.int32)
     amplitudes = np.concatenate(all_amps).astype(np.float64)
 
@@ -198,15 +209,12 @@ def export_phy_folder(
     n_units = templates.shape[0]
     similar = np.eye(n_units, dtype=np.float32)
 
-    if channel_positions is None:
-        positions = _default_positions(n_channels)
-    else:
-        positions = np.asarray(channel_positions, dtype=np.float64)
-        if positions.ndim != 2 or positions.shape[0] < n_channels:
-            raise ValueError(
-                f"channel_positions must be [n_channels, 2]; got {positions.shape}"
-            )
-        positions = positions[:n_channels, :2]
+    positions = np.asarray(channel_positions, dtype=np.float64)
+    if positions.ndim != 2 or positions.shape[0] != n_channels or positions.shape[1] < 2:
+        raise ValueError(
+            f"channel_positions must be [{n_channels}, 2]; got {positions.shape}"
+        )
+    positions = positions[:, :2]
 
     channel_map = np.arange(n_channels, dtype=np.int32)
 
@@ -246,7 +254,7 @@ def export_phy_folder(
         f"dtype = '{dtype}'\n"
         f"offset = 0\n"
         f"sample_rate = {float(fs):.1f}\n"
-        f"hp_filtered = True\n"
+        f"hp_filtered = {bool(hp_filtered)}\n"
     )
     with open(os.path.join(out_dir, "params.py"), "w", encoding="utf-8") as f:
         f.write(params_text)

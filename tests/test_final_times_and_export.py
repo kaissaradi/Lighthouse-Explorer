@@ -164,6 +164,7 @@ def test_export_phy_folder_writes_required_files():
             {0: r0, 1: rejected, 2: r1},
             n_channels=4,
             fs=20_000.0,
+            channel_positions=np.zeros((4, 2)),
             dat_path="/fake/data.dat",
         )
         assert info["n_units"] == 2
@@ -201,6 +202,7 @@ def test_export_phy_folder_writes_required_files():
             params_txt = f.read()
         assert "sample_rate = 20000.0" in params_txt
         assert "n_channels_dat = 4" in params_txt
+        assert "hp_filtered = False" in params_txt
 
 
 def test_export_phy_folder_raises_without_units():
@@ -209,7 +211,8 @@ def test_export_phy_folder_raises_without_units():
     r.reject_reason = "too_few_final_spikes"
     with tempfile.TemporaryDirectory() as tmp:
         with pytest.raises(ValueError, match="No exportable units"):
-            export_phy_folder(tmp, {0: r}, n_channels=2)
+            export_phy_folder(tmp, {0: r}, n_channels=2,
+                              channel_positions=np.zeros((2, 2)))
 
 
 def test_collect_exportable_units_skips_rejects():

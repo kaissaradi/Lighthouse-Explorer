@@ -1,7 +1,7 @@
 """
 loader.py — raw data loading utilities for Lighthouse QC.
 
-Adapted from axolotl/io.py. All functions are pure (no Qt, no side effects).
+Litke and flat-binary loaders. All functions are pure (no Qt, no side effects).
 
 Added LitkeMultiFileArray to directly read a folder of .bin files (Litke format)
 without joining, automatically stripping the TTL channel (index 0).
@@ -290,28 +290,15 @@ def load_raw_readonly(
 
 def load_channel_map(map_path: Optional[str], n_channels: int) -> np.ndarray:
     """
-    Load electrode positions from .npy file.
+    Load electrode positions from a .npy file or a core.geometry preset name.
 
-    Parameters
-    ----------
-    map_path : Optional[str]
-        Path to .npy file containing [C, 2] positions.
-    n_channels : int
-        Fallback channel count for linear layout.
-
-    Returns
-    -------
-    np.ndarray of shape [C, 2] (microns).
+    Raises ValueError when no layout is given: a made-up linear layout used to
+    be returned here, and an export written with it loads without error.
     """
-    if map_path and os.path.isfile(map_path):
-        positions = np.load(map_path)
-        if positions.ndim == 2 and positions.shape[1] >= 2:
-            return positions[:, :2].astype(np.float64)
-
-    # Fallback: linear layout — channels evenly spaced on a line
-    positions = np.zeros((n_channels, 2), dtype=np.float64)
-    positions[:, 1] = np.arange(n_channels) * 50.0  # 50 µm spacing on Y axis
-    return positions
+    if not map_path:
+        raise ValueError("no electrode layout given (channel_positions .npy or preset)")
+    from core.geometry import load_positions
+    return load_positions(map_path, n_channels)
 
 
 def parse_kilosort_folder(
