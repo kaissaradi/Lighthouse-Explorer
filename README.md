@@ -66,6 +66,20 @@ python headless.py --bin /path/to/raw/20260603A/data005 --n-channels 519 \
   start of the recording, not of the window.
 - `--highpass 300`: zero-phase 3rd-order Butterworth high-pass instead of the
   baseline step. Default is unfiltered with per-segment baselines removed.
+  Neither is better everywhere. Measured 2026-12-15 (first 5 min,
+  `--gui-defaults`, cells counted after cross-channel dedup):
+
+  | recording | array | unfiltered cells | 300 Hz cells |
+  |---|---|---:|---:|
+  | 20260603A data005 | 519 / 30 um (id 1551) | 31 | 21 |
+  | 20260603A data007 | 519 / 30 um (id 1551) | 24 | 23 |
+  | 20260421A data002 | 519 / 30 um (id 1551) | 13 | 11 |
+  | 20260422A data002 | 519 / 30 um (id 1551) | 46 | 43 |
+  | 20260429A data002 | 519 / 30 um (id 1561) | 9 | 13 |
+  | 20260429A data000 | 512 / 60 um (id 551) | 1 | 11 |
+
+  On channels both accept, the trains agree to 99.1-99.7%. Use `--highpass 300`
+  on 60 um arrays.
 - `--gui-defaults`: the parameter values the GUI uses (recommended).
 - `--param KEY=VALUE`: override any parameter in `DEFAULT_PARAMS`.
 
